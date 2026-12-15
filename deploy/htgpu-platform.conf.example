@@ -1,0 +1,38 @@
+# 复制到 /etc/htgpu-platform.conf 后按目标机器修改。
+# 不要把密码写进这个文件。
+
+# 新账号的家目录。每人一个子目录，权限 750，别人进不去。
+HOME_ROOT=/data/nvme1
+
+# 跑网页的 Linux 账号。这个账号只能免密执行 gpu-console-ctl，没有别的免密 root 权限。
+CONSOLE_USER=oper
+CONSOLE_GROUP=oper
+
+# 程序安装位置。
+INSTALL_DIR=/opt/gpu-console
+
+# 显卡查询程序。Mars 机器保持下面两行。
+# 安装时如果 SMI_BIN 还是原程序、SMI_REAL 不存在，安装脚本会先把原程序改名为 SMI_REAL，再套上过滤包装。
+SMI_BIN=/usr/bin/ht-smi
+SMI_REAL=/opt/htdriver/bin/ht-smi.real
+
+# 第一批管理员。已有 /etc/htgpu-policy/admins 时不会覆盖。
+# 管理员在网页上不受卡号限制，也能看到全部进程。
+SEED_ADMINS=oper,fnyuan01
+
+# 这些账号不能从网页删除。root 总会被保护。
+PROTECTED=root,oper,fnyuan01,jyfz
+
+# 这些账号的密码不在网页上显示，也不写入密码记录。
+HIDDEN_PASSWORDS=oper
+
+# 网页里“可用显卡”勾选框的数量。状态页本身按机器实际识别到的卡显示。
+GPU_COUNT=8
+GPU_LABEL=Mars X201
+
+# 网页端口。第一个端口是主端口，PROXY_PORT 会转到它。
+HTTP_PORTS=8787,8080
+PROXY_PORT=80
+
+# 可选。留空表示不启用 /h3 反代。
+H3_UPSTREAM=

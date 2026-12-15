@@ -1,0 +1,943 @@
+#!/usr/bin/python3
+"""Root helper for gpu-console. Invoked only via sudo. JSON on stdout."""
+import crypt
+import grp
+import json
+import os
+import pwd
+import re
+import secrets
+import string
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+
+POLICY_DIR = "/etc/htgpu-policy/users"
+SECRET_DIR = "/etc/htgpu-policy/secrets"
+ADMIN_FILE = "/etc/htgpu-policy/admins"
+USAGE_FILE = "/var/lib/htgpu-usage/state.json"
+PLATFORM_FILE = "/etc/htgpu-platform.conf"
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+
+
+def _csv(value):
+    return {part.strip() for part in (value or "").split(",") if part.strip()}
+
+
+def load_platform():
+    conf = {
+        "HOME_ROOT": "/data/nvme1",
+        "SMI_BIN": "/opt/htdriver/bin/ht-smi",
+        "SEED_ADMINS": "",
+        "PROTECTED": "root",
+        "HIDDEN_PASSWORDS": "",
+        "GPU_COUNT": "8",
+        "GPU_LABEL": "GPU",
+    }
+    if os.path.isfile(PLATFORM_FILE):
+        with open(PLATFORM_FILE) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                conf[key.strip()] = value.strip().strip("'").strip('"')
+    return conf
+
+
+PLATFORM = load_platform()
+HOME_ROOT = PLATFORM["HOME_ROOT"] or "/data/nvme1"
+HTSMI = PLATFORM["SMI_BIN"] or "/opt/htdriver/bin/ht-smi"
+HIDDEN_PASSWORDS = _csv(PLATFORM["HIDDEN_PASSWORDS"])
+PROTECTED = _csv(PLATFORM["PROTECTED"]) | {"root"}
+SEED_ADMINS = _csv(PLATFORM["SEED_ADMINS"])
+
+
+def out(obj, code=0):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False))
+    sys.stdout.write("\n")
+    sys.exit(code)
+
+
+def fail(msg, code=1):
+    out({"ok": False, "error": msg}, code)
+
+
+def admins():
+    names = set(SEED_ADMINS)
+    if os.path.isfile(ADMIN_FILE):
+        with open(ADMIN_FILE) as f:
+            for line in f:
+                n = line.strip()
+                if n and not n.startswith("#"):
+                    names.add(n)
+    return names
+
+
+def valid_name(n):
+    return bool(NAME_RE.match(n or ""))
+
+
+def sanitize_note(s):
+    s = (s or "").replace("\r", " ").replace("\n", " ").replace("'", "").replace('"', "")
+    return s.strip()[:200]
+
+
+def rand_password(n=15):
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+def read_secret(user):
+    path = os.path.join(SECRET_DIR, user)
+    if not os.path.isfile(path):
+        return ""
+    with open(path) as f:
+        return f.read().rstrip("\n")
+
+
+def write_secret(user, password):
+    if user in HIDDEN_PASSWORDS:
+        return
+    os.makedirs(SECRET_DIR, exist_ok=True)
+    os.chmod(SECRET_DIR, 0o700)
+    path = os.path.join(SECRET_DIR, user)
+    with open(path, "w") as f:
+        f.write(password)
+    os.chmod(path, 0o600)
+
+
+def del_secret(user):
+    path = os.path.join(SECRET_DIR, user)
+    if os.path.isfile(path):
+        os.remove(path)
+
+
+def read_policy(user):
+    path = os.path.join(POLICY_DIR, user)
+    data = {"user": user, "gpus": "", "until": "", "note": "", "holder": ""}
+    if not os.path.isfile(path):
+        return data
+    env = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip("'").strip('"')
+    data["gpus"] = env.get("gpus", "")
+    data["until"] = env.get("until", "")
+    data["note"] = env.get("note", "")
+    data["holder"] = env.get("holder", "")
+    return data
+
+
+def write_policy(user, gpus, until, note=None, holder=None):
+    os.makedirs(POLICY_DIR, exist_ok=True)
+    path = os.path.join(POLICY_DIR, user)
+    old = read_policy(user)
+    if note is None:
+        note = old.get("note", "")
+    if holder is None:
+        holder = old.get("holder", "")
+    note = sanitize_note(note)
+    holder = sanitize_note(holder)[:80]
+    with open(path, "w") as f:
+        f.write("user=%s\n" % user)
+        f.write("gpus=%s\n" % (gpus or ""))
+        f.write("until='%s'\n" % (until or ""))
+        f.write("holder='%s'\n" % holder)
+        f.write("note='%s'\n" % note)
+    os.chmod(path, 0o644)
+
+
+def in_group(user, group):
+    try:
+        return user in grp.getgrnam(group).gr_mem or pwd.getpwnam(user).pw_gid == grp.getgrnam(group).gr_gid
+    except KeyError:
+        return False
+
+
+def add_group(user, group):
+    if not in_group(user, group):
+        subprocess.check_call(["usermod", "-aG", group, user])
+
+
+def del_group(user, group):
+    if in_group(user, group):
+        subprocess.call(["gpasswd", "-d", user, group], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def apply_sudo(user, enabled):
+    if enabled:
+        add_group(user, "sudo")
+        return
+    if user in PROTECTED:
+        return
+    del_group(user, "sudo")
+
+
+def apply_console_admin(user, enabled):
+    os.makedirs(os.path.dirname(ADMIN_FILE), exist_ok=True)
+    names = admins()
+    if enabled:
+        names.add(user)
+    else:
+        names.discard(user)
+    with open(ADMIN_FILE, "w") as f:
+        for n in sorted(names):
+            f.write(n + "\n")
+
+
+def parse_until(s):
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            if fmt == "%Y-%m-%d":
+                dt = dt.replace(hour=23, minute=59, second=59)
+            return dt
+        except ValueError:
+            continue
+    return None
+
+
+def apply_video(user, gpus, until):
+    dt = parse_until(until)
+    now = datetime.now()
+    if gpus and (dt is None or dt > now):
+        add_group(user, "video")
+    else:
+        del_group(user, "video")
+
+
+def set_visible_env(user, gpus):
+    try:
+        home = pwd.getpwnam(user).pw_dir
+    except KeyError:
+        return
+    pam = os.path.join(home, ".pam_environment")
+    with open(pam, "w") as f:
+        f.write("HC_VISIBLE_DEVICES DEFAULT=%s\n" % (gpus or ""))
+        f.write("HPCC_VISIBLE_DEVICES DEFAULT=%s\n" % (gpus or ""))
+    os.chown(pam, 0, 0)
+    os.chmod(pam, 0o644)
+    profile = os.path.join(home, ".profile")
+    marker_s = "export HC_VISIBLE_DEVICES="
+    block = (
+        "\n# GPU policy\n"
+        "export HC_VISIBLE_DEVICES=%s\n"
+        "export HPCC_VISIBLE_DEVICES=%s\n" % (gpus or "", gpus or "")
+    )
+    text = ""
+    if os.path.isfile(profile):
+        with open(profile) as f:
+            text = f.read()
+        lines = [ln for ln in text.splitlines() if "HC_VISIBLE_DEVICES" not in ln and "HPCC_VISIBLE_DEVICES" not in ln and ln.strip() != "# GPU policy"]
+        text = "\n".join(lines).rstrip() + "\n"
+    with open(profile, "w") as f:
+        f.write(text)
+        f.write(block)
+    st = os.stat(home)
+    os.chown(profile, st.st_uid, st.st_gid)
+
+
+def human_users():
+    rows = []
+    admin_set = admins()
+    for ent in pwd.getpwall():
+        if ent.pw_uid < 1000 or ent.pw_uid >= 65534:
+            continue
+        pol = read_policy(ent.pw_name)
+        is_adm = ent.pw_name in admin_set
+        rows.append(
+            {
+                "name": ent.pw_name,
+                "uid": ent.pw_uid,
+                "home": ent.pw_dir,
+                "shell": ent.pw_shell,
+                "admin": is_adm,
+                "sudo": in_group(ent.pw_name, "sudo"),
+                "video": in_group(ent.pw_name, "video"),
+                "gpus": pol["gpus"],
+                "until": pol["until"],
+                "holder": pol.get("holder", ""),
+                "note": pol.get("note", ""),
+                "role": "管理员" if is_adm else "普通用户",
+            }
+        )
+    return rows
+
+
+def auth(user, password):
+    if not valid_name(user):
+        return False
+    try:
+        h = __import__("spwd").getspnam(user).sp_pwdp
+    except (KeyError, PermissionError):
+        return False
+    if not h or h in ("*", "!", "!!"):
+        return False
+    try:
+        return crypt.crypt(password, h) == h
+    except Exception:
+        return False
+
+
+def parse_ht_smi():
+    try:
+        raw = subprocess.check_output([HTSMI], stderr=subprocess.STDOUT, text=True)
+    except Exception as e:
+        return {"ok": False, "error": str(e), "gpus": [], "raw": ""}
+    gpus = []
+    lines = raw.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = re.search(r"\|\s+(\d+)\s+Mars\s+(\S+)\s+(\S+)\s+\|\s+(\S+)\s+\|\s+(\d+)%\s+(\S+)\s+\|", line)
+        if m and i + 1 < len(lines):
+            nxt = lines[i + 1]
+            m2 = re.search(
+                r"\|\s+(\d+)C\s+(\d+)W\s*/\s*(\d+)W\s+(\S+)\s+\|\s+(\d+)/(\d+)\s+MiB\s+\|\s+(\S+)",
+                nxt,
+            )
+            if m2:
+                gpus.append(
+                    {
+                        "id": int(m.group(1)),
+                        "name": "Mars " + m.group(2),
+                        "persistence": m.group(3),
+                        "bus": m.group(4),
+                        "util": int(m.group(5)),
+                        "sgpu": m.group(6),
+                        "temp": int(m2.group(1)),
+                        "power": int(m2.group(2)),
+                        "power_cap": int(m2.group(3)),
+                        "perf": m2.group(4),
+                        "mem_used": int(m2.group(5)),
+                        "mem_total": int(m2.group(6)),
+                        "state": m2.group(7),
+                    }
+                )
+                i += 2
+                continue
+        i += 1
+    procs = []
+    in_proc = False
+    for line in lines:
+        if "Process:" in line:
+            in_proc = True
+            continue
+        if in_proc and re.search(r"no process found", line, re.I):
+            break
+        if in_proc:
+            pm = re.search(r"\|\s+(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+\|", line)
+            if pm:
+                procs.append(
+                    {
+                        "gpu": int(pm.group(1)),
+                        "pid": int(pm.group(2)),
+                        "name": pm.group(3),
+                        "mem": int(pm.group(4)),
+                    }
+                )
+    return {"ok": True, "gpus": gpus, "processes": procs}
+
+
+def cmd_me(user):
+    rows = [r for r in human_users() if r["name"] == user]
+    if not rows:
+        fail("用户不存在")
+    r = rows[0]
+    r["ok"] = True
+    r["is_console_admin"] = user in admins()
+    out(r)
+
+
+def cmd_list():
+    users = human_users()
+    for u in users:
+        if u["name"] in HIDDEN_PASSWORDS:
+            u["password"] = ""
+            u["password_hidden"] = True
+        else:
+            u["password"] = read_secret(u["name"])
+            u["password_hidden"] = False
+        u["protected"] = u["name"] in PROTECTED
+    try:
+        gpu_count = int(PLATFORM.get("GPU_COUNT") or 8)
+    except ValueError:
+        gpu_count = 8
+    out(
+        {
+            "ok": True,
+            "users": users,
+            "admins": sorted(admins()),
+            "protected": sorted(PROTECTED),
+            "gpu_count": gpu_count,
+            "gpu_label": PLATFORM.get("GPU_LABEL") or "GPU",
+        }
+    )
+
+
+def cmd_create():
+    body = json.loads(sys.stdin.read() or "{}")
+    name = (body.get("name") or "").strip()
+    password = (body.get("password") or "").strip()
+    generated = False
+    if not valid_name(name):
+        fail("用户名不合法")
+    if not password:
+        password = rand_password(15)
+        generated = True
+    elif len(password) < 6:
+        fail("密码至少 6 位")
+    try:
+        pwd.getpwnam(name)
+        fail("用户已存在")
+    except KeyError:
+        pass
+    home = os.path.join(HOME_ROOT, name)
+    subprocess.check_call(["useradd", "-m", "-d", home, "-s", "/bin/bash", "-c", name, name])
+    os.chmod(home, 0o750)
+    proc = subprocess.Popen(["chpasswd"], stdin=subprocess.PIPE, text=True)
+    proc.communicate("%s:%s\n" % (name, password))
+    if proc.returncode != 0:
+        fail("设置密码失败")
+    subprocess.call(["chage", "-M", "-1", "-E", "-1", name])
+    if body.get("admin"):
+        apply_console_admin(name, True)
+    if "sudo" in body:
+        apply_sudo(name, bool(body.get("sudo")))
+    gpus = (body.get("gpus") or "").replace(" ", "")
+    until = body.get("until") or ""
+    write_policy(name, gpus, until, body.get("note"), body.get("holder"))
+    apply_video(name, gpus, until)
+    set_visible_env(name, gpus)
+    write_secret(name, password)
+    result = {"ok": True, "user": name, "password": password}
+    if generated:
+        result["password_generated"] = True
+    out(result)
+
+
+def cmd_update():
+    body = json.loads(sys.stdin.read() or "{}")
+    name = (body.get("name") or "").strip()
+    if not valid_name(name):
+        fail("用户名不合法")
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        fail("用户不存在")
+    if "password" in body and body["password"]:
+        if len(body["password"]) < 6:
+            fail("密码至少 6 位")
+        proc = subprocess.Popen(["chpasswd"], stdin=subprocess.PIPE, text=True)
+        proc.communicate("%s:%s\n" % (name, body["password"]))
+        if proc.returncode != 0:
+            fail("设置密码失败")
+        write_secret(name, body["password"])
+    if "admin" in body and name not in PROTECTED:
+        apply_console_admin(name, bool(body.get("admin")))
+    if "sudo" in body:
+        apply_sudo(name, bool(body.get("sudo")))
+    pol = read_policy(name)
+    gpus = body.get("gpus", pol["gpus"])
+    until = body.get("until", pol["until"])
+    note = body.get("note", pol.get("note", ""))
+    holder = body.get("holder", pol.get("holder", ""))
+    if "gpus" in body or "until" in body or "note" in body or "holder" in body:
+        write_policy(name, gpus, until, note, holder)
+        if "gpus" in body or "until" in body:
+            apply_video(name, gpus, until)
+            set_visible_env(name, gpus)
+    out({"ok": True})
+
+
+def cmd_delete(name):
+    if not valid_name(name):
+        fail("用户名不合法")
+    if name in PROTECTED:
+        fail("受保护账号，不能删除")
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        fail("用户不存在")
+    subprocess.call(["userdel", "-r", name])
+    path = os.path.join(POLICY_DIR, name)
+    if os.path.isfile(path):
+        os.remove(path)
+    del_secret(name)
+    out({"ok": True})
+
+
+def fmt_span(sec):
+    sec = max(0, int(sec or 0))
+    d, rem = divmod(sec, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    parts = []
+    if d:
+        parts.append("%d 天" % d)
+    if h:
+        parts.append("%d 小时" % h)
+    if m:
+        parts.append("%d 分" % m)
+    if not parts:
+        parts.append("%d 秒" % s)
+    return " ".join(parts)
+
+
+def parse_paren_dur(s):
+    m = re.match(r"^(?:(\d+)\+)?(\d+):(\d+)$", (s or "").strip())
+    if not m:
+        return 0
+    return int(m.group(1) or 0) * 86400 + int(m.group(2)) * 3600 + int(m.group(3)) * 60
+
+
+def parse_last_time(s):
+    s = (s or "").strip()
+    for fmt in ("%a %b %d %H:%M:%S %Y", "%a %b %d %H:%M:%S %Y"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def login_history(user):
+    try:
+        raw = subprocess.check_output(["last", "-F", "-w", user], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return []
+    rows = []
+    pat = re.compile(
+        r"^(\S+)\s+(\S+)\s+(\S+)\s+"
+        r"([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+\d+)\s+-\s+"
+        r"(still logged in|crash|[A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d+\s+[\d:]+\s+\d+)\s*"
+        r"(?:\((\S+)\))?"
+    )
+    now = datetime.now()
+    for line in raw.splitlines():
+        if line.startswith("wtmp") or line.startswith("reboot") or not line.strip():
+            continue
+        m = pat.match(line)
+        if not m:
+            continue
+        start = parse_last_time(m.group(4))
+        live = m.group(5) == "still logged in"
+        end = None if live else parse_last_time(m.group(5))
+        if live and start:
+            sec = max(0, int((now - start).total_seconds()))
+        else:
+            sec = parse_paren_dur(m.group(6) or "")
+        rows.append(
+            {
+                "tty": m.group(2),
+                "from": m.group(3),
+                "start": m.group(4),
+                "end": "仍在线" if live else m.group(5),
+                "live": live,
+                "seconds": sec,
+                "duration": fmt_span(sec),
+                "month": start.strftime("%Y-%m") if start else "",
+            }
+        )
+    return rows
+
+
+def lastlog_row(user):
+    try:
+        raw = subprocess.check_output(["lastlog", "-u", user], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return {"text": "无记录", "never": True}
+    lines = [ln for ln in raw.splitlines() if ln.strip() and not ln.startswith("Username")]
+    if not lines:
+        return {"text": "无记录", "never": True}
+    line = lines[0]
+    if "Never logged in" in line or "从未" in line:
+        return {"text": "从未登录", "never": True}
+    parts = line.split()
+    # user port from date...
+    if len(parts) >= 4:
+        return {
+            "text": " ".join(parts[1:]),
+            "port": parts[1],
+            "from": parts[2] if len(parts) > 4 else "",
+            "when": " ".join(parts[3:] if len(parts) > 4 else parts[2:]),
+            "never": False,
+        }
+    return {"text": line, "never": False}
+
+
+def proc_owner(pid):
+    try:
+        return pwd.getpwuid(os.stat("/proc/%d" % pid).st_uid).pw_name
+    except (OSError, KeyError):
+        return ""
+
+
+def proc_cmd(pid):
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            raw = f.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+        return raw
+    except OSError:
+        return ""
+
+
+def proc_etime(pid):
+    try:
+        outp = subprocess.check_output(["ps", "-o", "etimes=", "-p", str(pid)], text=True)
+        return int((outp or "0").strip() or 0)
+    except Exception:
+        return 0
+
+
+def load_usage():
+    if not os.path.isfile(USAGE_FILE):
+        return {"last_ts": 0, "users": {}}
+    try:
+        with open(USAGE_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"last_ts": 0, "users": {}}
+
+
+def save_usage(st):
+    os.makedirs(os.path.dirname(USAGE_FILE), exist_ok=True)
+    tmp = USAGE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, USAGE_FILE)
+    os.chmod(USAGE_FILE, 0o600)
+
+
+def snapshot_usage():
+    smi = parse_ht_smi()
+    now = time.time()
+    st = load_usage()
+    last = float(st.get("last_ts") or 0)
+    delta = min(now - last, 900) if last and now > last else 0
+    owners = {}
+    for p in smi.get("processes") or []:
+        u = proc_owner(p["pid"])
+        if u:
+            owners.setdefault(u, []).append(p)
+    month = datetime.now().strftime("%Y-%m")
+    if delta:
+        for u, plist in owners.items():
+            rec = st.setdefault("users", {}).setdefault(
+                u, {"total_sec": 0, "card_sec": 0, "months": {}, "month_card": {}, "by_gpu": {}}
+            )
+            gpus = sorted({p["gpu"] for p in plist})
+            rec["total_sec"] = rec.get("total_sec", 0) + delta
+            rec["card_sec"] = rec.get("card_sec", 0) + delta * len(gpus)
+            rec.setdefault("months", {})
+            rec.setdefault("month_card", {})
+            rec.setdefault("by_gpu", {})
+            rec["months"][month] = rec["months"].get(month, 0) + delta
+            rec["month_card"][month] = rec["month_card"].get(month, 0) + delta * len(gpus)
+            for g in gpus:
+                rec["by_gpu"][str(g)] = rec["by_gpu"].get(str(g), 0) + delta
+    st["last_ts"] = now
+    save_usage(st)
+    return smi, owners, st
+
+
+def run_out(cmd, timeout=4):
+    try:
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout)
+    except Exception:
+        return ""
+
+
+def parse_chage(user):
+    raw = run_out(["chage", "-l", user])
+    data = {}
+    mapping = {
+        "Last password change": "上次改密",
+        "Password expires": "密码过期",
+        "Password inactive": "密码失效",
+        "Account expires": "账号过期",
+        "Minimum number of days between password change": "最短改密间隔",
+        "Maximum number of days between password change": "最长改密间隔",
+        "Number of days of warning before password expires": "过期前提醒",
+    }
+    for line in raw.splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        data[mapping.get(k.strip(), k.strip())] = v.strip()
+    return data
+
+
+def parse_passwd_status(user):
+    raw = (run_out(["passwd", "-S", user]) or "").split()
+    # name status date min max warn inactive
+    if len(raw) < 2:
+        return {"状态": "未知"}
+    code = raw[1]
+    label = {"P": "可用", "L": "锁定", "NP": "无密码"}.get(code, code)
+    return {
+        "状态": label,
+        "上次改密日期": raw[2] if len(raw) > 2 else "",
+        "最短天数": raw[3] if len(raw) > 3 else "",
+        "最长天数": raw[4] if len(raw) > 4 else "",
+        "提醒天数": raw[5] if len(raw) > 5 else "",
+    }
+
+
+def home_size(path):
+    if not path or not os.path.isdir(path):
+        return "无"
+    raw = run_out(["du", "-sh", path], timeout=6)
+    return (raw.split() or ["—"])[0]
+
+
+def user_processes(user):
+    raw = run_out(["ps", "-u", user, "-o", "pid,tty,etime,pcpu,pmem,rss,cmd", "--no-headers"])
+    rows = []
+    for line in raw.splitlines():
+        parts = line.split(None, 6)
+        if len(parts) < 7:
+            continue
+        rows.append(
+            {
+                "pid": parts[0],
+                "tty": parts[1],
+                "etime": parts[2],
+                "cpu": parts[3],
+                "mem": parts[4],
+                "rss": parts[5],
+                "cmd": parts[6],
+            }
+        )
+    return rows[:80]
+
+
+def user_sessions(user):
+    raw = run_out(["loginctl", "--no-legend", "list-sessions"])
+    rows = []
+    for line in raw.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or parts[2] != user:
+            continue
+        sid = parts[0]
+        info = {}
+        for item in run_out(["loginctl", "show-session", sid]).splitlines():
+            if "=" in item:
+                k, v = item.split("=", 1)
+                info[k] = v
+        rows.append(
+            {
+                "id": sid,
+                "tty": info.get("TTY") or "—",
+                "service": info.get("Service") or "",
+                "remote": info.get("RemoteHost") or "本机",
+                "state": info.get("State") or "",
+                "since": info.get("Timestamp") or "",
+            }
+        )
+    return rows
+
+
+def failed_logins(user):
+    raw = run_out(["lastb", "-F", "-n", "200"])
+    rows = []
+    for line in raw.splitlines():
+        if not line.startswith(user + " ") and not line.startswith(user + "\t"):
+            continue
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        rows.append(
+            {
+                "tty": parts[1] if len(parts) > 1 else "",
+                "from": parts[2] if len(parts) > 2 else "",
+                "when": " ".join(parts[3:8]) if len(parts) > 7 else " ".join(parts[3:]),
+            }
+        )
+        if len(rows) >= 15:
+            break
+    fail = run_out(["faillog", "-u", user]).splitlines()
+    fail_line = next((ln for ln in fail if ln.startswith(user)), "")
+    return rows, fail_line.strip()
+
+
+def visible_devices(home):
+    pam = os.path.join(home or "", ".pam_environment")
+    if not os.path.isfile(pam):
+        return ""
+    vals = []
+    with open(pam) as f:
+        for line in f:
+            if "VISIBLE_DEVICES" in line:
+                vals.append(line.strip())
+    return "; ".join(vals)
+
+
+def cmd_sample():
+    snapshot_usage()
+    out({"ok": True})
+
+
+def cmd_detail(user):
+    if not valid_name(user):
+        fail("用户名不合法")
+    rows = [r for r in human_users() if r["name"] == user]
+    if not rows:
+        fail("用户不存在")
+    info = rows[0]
+    smi, owners, usage = snapshot_usage()
+    live = owners.get(user) or []
+    tasks = []
+    gpu_ids = []
+    mem = 0
+    for p in live:
+        gpu_ids.append(p["gpu"])
+        mem += p.get("mem") or 0
+        et = proc_etime(p["pid"])
+        tasks.append(
+            {
+                "gpu": p["gpu"],
+                "pid": p["pid"],
+                "name": p.get("name") or "",
+                "cmd": proc_cmd(p["pid"]) or p.get("name") or "",
+                "mem": p.get("mem") or 0,
+                "etime": et,
+                "etime_text": fmt_span(et),
+            }
+        )
+    rec = (usage.get("users") or {}).get(user) or {}
+    month = datetime.now().strftime("%Y-%m")
+    history = login_history(user)
+    login_total = sum(x["seconds"] for x in history)
+    login_month = sum(x["seconds"] for x in history if x.get("month") == month)
+    live_login = next((x for x in history if x.get("live")), None)
+    hidden = user in HIDDEN_PASSWORDS
+    gpus = smi.get("gpus") or []
+    cards = []
+    for gid in sorted(set(gpu_ids)):
+        g = next((x for x in gpus if x["id"] == gid), None)
+        cards.append(
+            {
+                "id": gid,
+                "util": g.get("util") if g else 0,
+                "mem_used": g.get("mem_used") if g else 0,
+                "mem_total": g.get("mem_total") if g else 0,
+                "temp": g.get("temp") if g else 0,
+                "power": g.get("power") if g else 0,
+                "name": g.get("name") if g else "GPU %s" % gid,
+            }
+        )
+    try:
+        ent = pwd.getpwnam(user)
+        gecos = ent.pw_gecos
+        groups = []
+        for g in grp.getgrall():
+            if user in g.gr_mem or g.gr_gid == ent.pw_gid:
+                groups.append(g.gr_name)
+    except KeyError:
+        gecos = ""
+        groups = []
+    chage = parse_chage(user)
+    pwstat = parse_passwd_status(user)
+    sessions = user_sessions(user)
+    fails, fail_line = failed_logins(user)
+    procs = user_processes(user)
+    cron = run_out(["crontab", "-u", user, "-l"])
+    cron_text = "无" if not cron.strip() else ("%d 条" % len([ln for ln in cron.splitlines() if ln.strip() and not ln.startswith("#")]))
+    out(
+        {
+            "ok": True,
+            "user": info,
+            "password": "" if hidden else read_secret(user),
+            "password_hidden": hidden,
+            "using": bool(tasks),
+            "online": bool(live_login or sessions),
+            "tasks": tasks,
+            "cards": cards,
+            "gpu_ids": sorted(set(gpu_ids)),
+            "gpu_mem": mem,
+            "lastlog": lastlog_row(user),
+            "current_login": live_login,
+            "logins": history[:30],
+            "login_total": fmt_span(login_total),
+            "login_month": fmt_span(login_month),
+            "gpu_total": fmt_span(rec.get("total_sec") or 0),
+            "gpu_month": fmt_span((rec.get("months") or {}).get(month) or 0),
+            "gpu_card_total": fmt_span(rec.get("card_sec") or 0),
+            "gpu_card_month": fmt_span((rec.get("month_card") or {}).get(month) or 0),
+            "gpu_by_card": rec.get("by_gpu") or {},
+            "uid": info.get("uid"),
+            "gecos": gecos,
+            "groups": ",".join(sorted(set(groups))),
+            "home_size": home_size(info.get("home")),
+            "visible": visible_devices(info.get("home")),
+            "chage": chage,
+            "pwstat": pwstat,
+            "sessions": sessions,
+            "fails": fails,
+            "fail_line": fail_line,
+            "processes": procs,
+            "process_count": len(procs),
+            "cron": cron_text,
+        }
+    )
+
+
+def cmd_auth():
+    user = sys.argv[2] if len(sys.argv) > 2 else ""
+    password = sys.stdin.read()
+    if password.endswith("\n"):
+        password = password[:-1]
+    if not auth(user, password):
+        out({"ok": False, "error": "用户名或密码错误"}, 1)
+    row = [r for r in human_users() if r["name"] == user]
+    info = row[0] if row else {"name": user}
+    info["ok"] = True
+    info["is_console_admin"] = user in admins()
+    if user in admins():
+        info["role"] = "管理员"
+        info["admin"] = True
+    out(info)
+
+
+def main():
+    if os.geteuid() != 0:
+        fail("需要 root")
+    if len(sys.argv) < 2:
+        fail("缺少命令")
+    cmd = sys.argv[1]
+    if cmd == "auth":
+        cmd_auth()
+    elif cmd == "me":
+        cmd_me(sys.argv[2])
+    elif cmd == "list":
+        cmd_list()
+    elif cmd == "gpus":
+        d = parse_ht_smi()
+        d["ok"] = d.get("ok", True)
+        out(d)
+    elif cmd == "create":
+        cmd_create()
+    elif cmd == "update":
+        cmd_update()
+    elif cmd == "delete":
+        cmd_delete(sys.argv[2])
+    elif cmd == "detail":
+        cmd_detail(sys.argv[2])
+    elif cmd == "sample":
+        cmd_sample()
+    else:
+        fail("未知命令")
+
+
+if __name__ == "__main__":
+    main()

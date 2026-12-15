@@ -1,0 +1,4 @@
+# 每小时检查：到期用户移出 video 组，不杀进程、不锁登录
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+5 * * * * root /usr/local/sbin/htgpu-policy-enforce.sh

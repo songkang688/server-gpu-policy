@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mars Console</title>
+  <style>
+    :root {
+      --bg: #0c0d10;
+      --surface: #14161c;
+      --raised: #1b1e27;
+      --line: #2a2d37;
+      --text: #e8e6e1;
+      --sec: #9a9ca6;
+      --ter: #6b6e78;
+      --accent: #c4a574;
+      --danger: #d4675a;
+      --ok: #7d9b73;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font: 13px/1.5 "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    #login {
+      min-height: 100%; display: none; align-items: center; justify-content: center;
+      padding: 32px;
+    }
+    .login-card {
+      width: 380px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 32px;
+    }
+    .login-card h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.03em; font-weight: 600; }
+    .login-card p { margin: 0 0 24px; color: var(--sec); }
+    label { display: block; font-size: 11px; color: var(--sec); margin: 0 0 6px; }
+    input, select {
+      width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+      padding: 9px 10px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .field { margin-bottom: 14px; }
+    .btn {
+      border: 1px solid var(--line); background: transparent; border-radius: 6px;
+      padding: 8px 12px; color: var(--text);
+    }
+    .btn:hover { background: var(--raised); }
+    .btn-primary { background: var(--accent); color: #1a140c; border-color: var(--accent); font-weight: 500; }
+    .btn-primary:hover { filter: brightness(1.05); background: var(--accent); }
+    .btn-danger { color: var(--danger); border-color: #5a3330; }
+    .btn-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+    .err { color: var(--danger); font-size: 12px; min-height: 18px; margin-top: 8px; }
+
+    #app { display: none; height: 100%; }
+    .top {
+      height: 56px; border-bottom: 1px solid var(--line); display: flex; align-items: center;
+      justify-content: space-between; padding: 0 20px; background: var(--surface);
+    }
+    .brand { font-weight: 600; letter-spacing: -0.03em; }
+    .brand span { color: var(--accent); margin-left: 8px; font-weight: 400; font-size: 12px; }
+    .who { color: var(--sec); display: flex; align-items: center; gap: 12px; }
+    #switch-box { display: flex; align-items: center; gap: 8px; }
+    #switch-box select {
+      width: auto; min-width: 120px; background: var(--bg); border: 1px solid var(--line);
+      border-radius: 6px; padding: 6px 8px;
+    }
+    .pill {
+      font-size: 11px; border: 1px solid var(--line); border-radius: 99px; padding: 2px 8px; color: var(--sec);
+    }
+    .pill.admin { color: var(--accent); border-color: #5a4a32; }
+    .shell { display: flex; height: calc(100% - 56px); }
+    .side {
+      width: 220px; border-right: 1px solid var(--line); padding: 20px 12px; background: var(--surface);
+    }
+    .side .cap { font-size: 11px; letter-spacing: 0.08em; color: var(--ter); padding: 0 10px 8px; }
+    .nav a {
+      display: block; padding: 8px 10px; border-radius: 6px; color: var(--sec); text-decoration: none; margin-bottom: 2px;
+    }
+    .nav a.on, .nav a:hover { background: var(--raised); color: var(--text); }
+    .main { flex: 1; overflow: auto; padding: 28px 32px 48px; }
+    .page-title { font-size: 24px; letter-spacing: -0.03em; font-weight: 600; margin: 0 0 4px; }
+    .page-sub { color: var(--sec); margin: 0 0 22px; }
+
+    .grid { display: grid; gap: 12px; }
+    .g3 { grid-template-columns: repeat(3, 1fr); }
+    .g4 { grid-template-columns: repeat(4, 1fr); }
+    .g8 { grid-template-columns: repeat(4, 1fr); }
+    @media (max-width: 1100px) { .g8, .g4, .g3 { grid-template-columns: repeat(2, 1fr); } }
+    .stat, .card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 16px;
+    }
+    .stat .k { font-size: 11px; color: var(--sec); }
+    .stat .v { font-size: 22px; letter-spacing: -0.03em; margin-top: 4px; }
+
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); }
+    th { color: var(--ter); font-size: 11px; font-weight: 500; }
+    td.r, th.r { text-align: right; }
+    tr:hover td { background: var(--raised); }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+
+    .gpu {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px;
+    }
+    .gpu.off { opacity: 0.45; }
+    .gpu .id { font-size: 12px; color: var(--sec); }
+    .gpu .util { font-size: 28px; letter-spacing: -0.04em; font-weight: 600; }
+    .bar { height: 3px; background: var(--raised); margin: 10px 0 12px; }
+    .bar i { display: block; height: 100%; background: var(--accent); }
+    .meta { color: var(--ter); font-size: 12px; display: grid; gap: 3px; }
+
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(12,13,16,0.72); display: none;
+      align-items: center; justify-content: center; z-index: 20;
+    }
+    .modal { width: 560px; max-height: 90vh; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 22px; }
+    .modal.wide { width: 780px; }
+    .kv { width: 100%; }
+    .kv th { width: 160px; }
+    .modal h2 { margin: 0 0 16px; font-size: 16px; font-weight: 600; }
+    .gpu-pick { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+    .gpu-pick label {
+      display: flex; align-items: center; justify-content: center; height: 34px; margin: 0;
+      border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--sec);
+      font-variant-numeric: tabular-nums; cursor: pointer; user-select: none;
+    }
+    .gpu-pick input { display: none; }
+    .gpu-pick input:checked + span {
+      color: #1a140c; font-weight: 500;
+    }
+    .gpu-pick label.on, .gpu-pick label:has(input:checked) {
+      background: var(--accent); border-color: var(--accent); color: #1a140c;
+    }
+    .gpu-sum { font-size: 12px; color: var(--ter); margin-top: 8px; }
+    .until-row { display: flex; gap: 8px; }
+    .until-row button { flex: 0 0 auto; }
+    #until-label {
+      flex: 1; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+      padding: 9px 10px; text-align: left; color: var(--text);
+    }
+    #until-label:hover { background: var(--raised); }
+    #until-label.empty { color: var(--ter); }
+    .cal {
+      margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 12px; background: var(--bg);
+    }
+    .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .cal-head strong { font-size: 13px; font-weight: 500; letter-spacing: -0.02em; }
+    .cal-week, .cal-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+    .cal-week span, .cal-days button {
+      height: 28px; display: flex; align-items: center; justify-content: center;
+      font-size: 12px; border: 0; background: transparent; padding: 0; border-radius: 4px;
+    }
+    .cal-week span { color: var(--ter); }
+    .cal-days button { color: var(--text); }
+    .cal-days button:hover { background: var(--raised); }
+    .cal-days button.out { color: var(--ter); }
+    .cal-days button.on { background: var(--accent); color: #1a140c; font-weight: 500; }
+    .cal-days button.today { border: 1px solid var(--line); }
+    textarea {
+      width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+      padding: 9px 10px; outline: none; resize: vertical; min-height: 64px; color: inherit;
+    }
+    textarea:focus { border-color: var(--accent); }
+    .note { color: var(--sec); max-width: 280px; }
+    .pw-box {
+      margin: 12px 0 0; padding: 12px; border: 1px solid #5a4a32; border-radius: 6px; background: var(--raised);
+    }
+    .pw-box .k { font-size: 11px; color: var(--sec); }
+    .pw-box .v { font-size: 16px; margin-top: 6px; letter-spacing: 0.04em; }
+    #toast {
+      position: fixed; top: 16px; right: 16px; display: none;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; z-index: 30;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="toast"></div>
+
+  <div id="login">
+    <div class="login-card">
+      <h1>Mars Console</h1>
+      <p>用本机 Linux 账号进入。管理员划分显卡和时长，其余为普通用户。</p>
+      <div class="field">
+        <label>账号</label>
+        <input id="u" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input id="p" type="password" autocomplete="current-password" />
+      </div>
+      <button class="btn btn-primary" style="width:100%" onclick="login()">进入</button>
+      <div class="err" id="login-err"></div>
+    </div>
+  </div>
+
+  <div id="app">
+    <div class="top">
+      <div class="brand">Mars Console<span>ACCOUNT / GPU</span></div>
+      <div class="who">
+        <span class="mono" id="top-user"></span>
+        <span class="pill" id="top-role"></span>
+        <span class="pill hidden" id="top-actor"></span>
+        <div id="switch-box" class="hidden">
+          <select id="switch-user"></select>
+          <button class="btn" type="button" onclick="doSwitch()">切换</button>
+          <button class="btn hidden" type="button" id="switch-back" onclick="switchBack()">回到管理员</button>
+        </div>
+        <button class="btn" onclick="logout()">退出</button>
+      </div>
+    </div>
+    <div class="shell">
+      <aside class="side">
+        <div class="cap">控制台</div>
+        <nav class="nav">
+          <a href="#" data-view="me" class="on" onclick="show('me')">当前账号</a>
+          <a href="#" data-view="users" id="nav-users" class="hidden" onclick="show('users')">账号管理</a>
+          <a href="#" data-view="gpus" onclick="show('gpus')">显卡状态</a>
+        </nav>
+      </aside>
+      <main class="main">
+        <section id="view-me">
+          <h2 class="page-title">当前账号</h2>
+          <p class="page-sub">登录身份与权限。管理员可进入账号管理。</p>
+          <div class="grid g3" id="me-stats"></div>
+        </section>
+        <section id="view-users" class="hidden">
+          <h2 class="page-title">账号管理</h2>
+          <p class="page-sub">新增、删除、改权限与 GPU 时长。到期后仍可登录，但不能再提交新任务。</p>
+          <div class="toolbar">
+            <span class="page-sub" style="margin:0" id="user-count"></span>
+            <button class="btn btn-primary" onclick="openCreate()">新增账号</button>
+          </div>
+          <div class="card" style="padding:0; overflow:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>账号</th><th>使用者</th><th>角色</th><th>sudo</th><th>密码</th><th>备注</th><th>GPU</th><th>可提交至</th><th>计算权</th><th></th>
+                </tr>
+              </thead>
+              <tbody id="user-body"></tbody>
+            </table>
+          </div>
+        </section>
+        <section id="view-gpus" class="hidden">
+          <h2 class="page-title">显卡状态</h2>
+          <p class="page-sub" id="gpu-sub">本机显卡。高亮为你当前可用的卡。</p>
+          <div class="grid g8" id="gpu-grid"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="modal-bg" onclick="if(event.target===this)closeModal()">
+    <div class="modal">
+      <h2 id="modal-title">账号</h2>
+      <div class="field"><label>用户名</label><input id="m-name" /></div>
+      <div class="field"><label>当前密码</label><div class="mono" id="m-curpw" style="padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--sec)">—</div></div>
+      <div class="field"><label>新密码</label><input id="m-pass" placeholder="新建留空则随机 15 位；修改留空则不改" /></div>
+      <div class="field"><label>使用者</label><input id="m-holder" placeholder="当天实际在用的人，如张三" /></div>
+      <div class="field"><label>备注</label><textarea id="m-note" placeholder="其他说明"></textarea></div>
+      <div class="field">
+        <label>可用显卡</label>
+        <div class="gpu-pick" id="gpu-pick"></div>
+        <div class="btn-row" style="justify-content:flex-start;margin:8px 0 0">
+          <button class="btn" type="button" onclick="pickGpus([0,1])">0–1</button>
+          <button class="btn" type="button" onclick="pickGpus([0,1,2,3])">0–3</button>
+          <button class="btn" type="button" onclick="pickAllGpus()">全部</button>
+          <button class="btn" type="button" onclick="pickGpus([])">清空</button>
+        </div>
+        <div class="gpu-sum" id="gpu-sum">未选，不可提交计算</div>
+      </div>
+      <div class="field">
+        <label>可提交新任务截止</label>
+        <div class="until-row">
+          <button class="btn" type="button" id="until-label" onclick="toggleCal()">永久</button>
+          <button class="btn" type="button" onclick="setPermanent()">永久</button>
+        </div>
+        <div class="btn-row" style="justify-content:flex-start;margin:8px 0 0">
+          <button class="btn" type="button" onclick="shiftUntil(7)">+7 天</button>
+          <button class="btn" type="button" onclick="shiftUntil(30)">下月</button>
+          <button class="btn" type="button" onclick="shiftUntil(365)">下年</button>
+        </div>
+        <div class="cal hidden" id="cal">
+          <div class="cal-head">
+            <button class="btn" type="button" onclick="calMove(-1)">上月</button>
+            <strong id="cal-title"></strong>
+            <button class="btn" type="button" onclick="calMove(1)">下月</button>
+          </div>
+          <div class="cal-week"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+          <div class="cal-days" id="cal-days"></div>
+        </div>
+        <input type="hidden" id="m-until" value="" />
+      </div>
+      <div class="field">
+        <label>控制台管理员</label>
+        <select id="m-admin"><option value="0">否</option><option value="1">是</option></select>
+        <div class="gpu-sum">开号、分卡、管理账号。和 SUDO 分开，勾这个不会自动给 sudo。</div>
+      </div>
+      <div class="field">
+        <label>SUDO</label>
+        <select id="m-sudo"><option value="0">否</option><option value="1">是</option></select>
+        <div class="gpu-sum">本机 Linux sudo 提权，单独开关。</div>
+      </div>
+      <div class="err" id="m-err"></div>
+      <div class="pw-box hidden" id="m-pwbox">
+        <div class="k">已生成密码，请立刻抄下</div>
+        <div class="v mono" id="m-pwshow"></div>
+      </div>
+      <div class="btn-row">
+        <button class="btn" onclick="closeModal()">取消</button>
+        <button class="btn btn-primary" onclick="saveUser()">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="detail-bg" onclick="if(event.target===this)closeDetail()">
+    <div class="modal wide">
+      <h2 id="detail-title">详情</h2>
+      <p class="page-sub" id="detail-sub" style="margin-top:-8px"></p>
+      <table class="kv" id="detail-kv"></table>
+      <h2 style="margin:22px 0 10px;font-size:14px">当前任务</h2>
+      <div class="card" style="padding:0;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>GPU</th><th>PID</th><th>进程</th><th>命令</th><th class="r">显存</th><th>已运行</th></tr>
+          </thead>
+          <tbody id="detail-tasks"></tbody>
+        </table>
+      </div>
+      <h2 style="margin:22px 0 10px;font-size:14px">占用显卡</h2>
+      <div class="card" style="padding:0;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>GPU</th><th>型号</th><th class="r">利用率</th><th class="r">显存</th><th class="r">温度</th><th class="r">功耗</th></tr>
+          </thead>
+          <tbody id="detail-cards"></tbody>
+        </table>
+      </div>
+      <h2 style="margin:22px 0 10px;font-size:14px">当前会话</h2>
+      <div class="card" style="padding:0;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>会话</th><th>服务</th><th>来源</th><th>终端</th><th>状态</th><th>开始</th></tr>
+          </thead>
+          <tbody id="detail-sessions"></tbody>
+        </table>
+      </div>
+      <h2 style="margin:22px 0 10px;font-size:14px">最近登录</h2>
+      <div class="card" style="padding:0;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>开始</th><th>结束</th><th>时长</th><th>来源</th><th>终端</th></tr>
+          </thead>
+          <tbody id="detail-logins"></tbody>
+        </table>
+      </div>
+      <h2 style="margin:22px 0 10px;font-size:14px">失败登录</h2>
+      <div class="card" style="padding:0;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>来源</th><th>终端</th></tr>
+          </thead>
+          <tbody id="detail-fails"></tbody>
+        </table>
+      </div>
+      <h2 style="margin:22px 0 10px;font-size:14px">进程</h2>
+      <div class="card" style="padding:0;overflow:auto">
+        <table>
+          <thead>
+            <tr><th>PID</th><th>TTY</th><th>已运行</th><th class="r">CPU</th><th class="r">内存</th><th>命令</th></tr>
+          </thead>
+          <tbody id="detail-procs"></tbody>
+        </table>
+      </div>
+      <div class="btn-row">
+        <button class="btn" onclick="closeDetail()">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let ME = null;
+    let EDIT = null;
+    let calY = 0, calM = 0;
+    let GPU_COUNT = 8;
+
+    function buildGpuPick(count) {
+      const n = Math.max(1, parseInt(count, 10) || 8);
+      if (n === GPU_COUNT && document.querySelector("#gpu-pick input")) return;
+      GPU_COUNT = n;
+      const box = document.getElementById("gpu-pick");
+      box.innerHTML = Array.from({ length: n }, (_, i) =>
+        `<label><input type="checkbox" value="${i}" onchange="syncGpuSum()"><span>${i}</span></label>`
+      ).join("");
+    }
+    function pickAllGpus() {
+      pickGpus([...document.querySelectorAll("#gpu-pick input")].map(el => el.value));
+    }
+    buildGpuPick(8);
+
+    function selectedGpus() {
+      return [...document.querySelectorAll("#gpu-pick input:checked")].map(el => el.value);
+    }
+    function pickGpus(ids) {
+      const set = new Set(ids.map(String));
+      document.querySelectorAll("#gpu-pick input").forEach(el => {
+        el.checked = set.has(el.value);
+        el.parentElement.classList.toggle("on", el.checked);
+      });
+      syncGpuSum();
+    }
+    function setGpusFromStr(s) {
+      pickGpus((s || "").split(",").map(x => x.trim()).filter(x => /^\d+$/.test(x)).map(Number));
+    }
+    function syncGpuSum() {
+      document.querySelectorAll("#gpu-pick input").forEach(el => {
+        el.parentElement.classList.toggle("on", el.checked);
+      });
+      const ids = selectedGpus();
+      document.getElementById("gpu-sum").textContent = ids.length
+        ? ("已选 GPU " + ids.join(", "))
+        : "未选，不可提交计算";
+    }
+
+    function pad(n) { return String(n).padStart(2, "0"); }
+    function fmtUntil(d) {
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} 23:59:59`;
+    }
+    function parseUntil(s) {
+      if (!s) return null;
+      const d = new Date(s.replace(" ", "T"));
+      return isNaN(d) ? null : d;
+    }
+    function currentUntil() {
+      return document.getElementById("m-until").value.trim();
+    }
+    function setUntilValue(s) {
+      document.getElementById("m-until").value = s || "";
+      const lab = document.getElementById("until-label");
+      lab.textContent = s || "永久";
+      lab.classList.toggle("empty", !s);
+      renderCal();
+    }
+    function setPermanent() {
+      setUntilValue("");
+      document.getElementById("cal").classList.add("hidden");
+    }
+    function toggleCal() {
+      const cal = document.getElementById("cal");
+      const hide = !cal.classList.contains("hidden");
+      cal.classList.toggle("hidden", hide);
+      if (!hide) {
+        const d = parseUntil(currentUntil()) || new Date();
+        calY = d.getFullYear();
+        calM = d.getMonth();
+        renderCal();
+      }
+    }
+    function calMove(delta) {
+      calM += delta;
+      if (calM < 0) { calM = 11; calY -= 1; }
+      if (calM > 11) { calM = 0; calY += 1; }
+      renderCal();
+    }
+    function pickCalDay(y, m, day) {
+      setUntilValue(fmtUntil(new Date(y, m, day)));
+    }
+    function renderCal() {
+      if (!calY) {
+        const d = parseUntil(currentUntil()) || new Date();
+        calY = d.getFullYear();
+        calM = d.getMonth();
+      }
+      document.getElementById("cal-title").textContent = calY + "年" + (calM + 1) + "月";
+      const first = new Date(calY, calM, 1);
+      const start = first.getDay();
+      const days = new Date(calY, calM + 1, 0).getDate();
+      const prevDays = new Date(calY, calM, 0).getDate();
+      const sel = parseUntil(currentUntil());
+      const now = new Date();
+      const cells = [];
+      for (let i = 0; i < 42; i++) {
+        let y = calY, m = calM, day, out = false;
+        if (i < start) { m -= 1; day = prevDays - start + i + 1; if (m < 0) { m = 11; y -= 1; } out = true; }
+        else if (i - start >= days) { m += 1; day = i - start - days + 1; if (m > 11) { m = 0; y += 1; } out = true; }
+        else day = i - start + 1;
+        const on = sel && sel.getFullYear() === y && sel.getMonth() === m && sel.getDate() === day;
+        const today = now.getFullYear() === y && now.getMonth() === m && now.getDate() === day;
+        cells.push(`<button type="button" class="${out ? "out" : ""} ${on ? "on" : ""} ${today ? "today" : ""}" onclick="pickCalDay(${y},${m},${day})">${day}</button>`);
+      }
+      document.getElementById("cal-days").innerHTML = cells.join("");
+    }
+
+    function toast(t) {
+      const el = document.getElementById("toast");
+      el.textContent = t;
+      el.style.display = "block";
+      setTimeout(() => el.style.display = "none", 2400);
+    }
+    async function api(path, opt) {
+      const r = await fetch(path, Object.assign({
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin"
+      }, opt || {}));
+      const j = await r.json().catch(() => ({ ok: false, error: "响应无效" }));
+      if (r.status === 401 && path !== "/api/me" && path !== "/api/login") {
+        document.getElementById("app").style.display = "none";
+        document.getElementById("login").style.display = "flex";
+        throw new Error("未登录");
+      }
+      return { r, j };
+    }
+    async function login() {
+      document.getElementById("login-err").textContent = "";
+      const { r, j } = await api("/api/login", {
+        method: "POST",
+        body: JSON.stringify({
+          username: document.getElementById("u").value.trim(),
+          password: document.getElementById("p").value
+        })
+      });
+      if (!j.ok) { document.getElementById("login-err").textContent = j.error || "登录失败"; return; }
+      await boot();
+    }
+    document.getElementById("p").addEventListener("keydown", e => { if (e.key === "Enter") login(); });
+
+    async function logout() {
+      await api("/api/logout", { method: "POST" });
+      location.reload();
+    }
+
+    function show(name) {
+      ["me", "users", "gpus"].forEach(v => {
+        document.getElementById("view-" + v).classList.toggle("hidden", v !== name);
+        document.querySelector('[data-view="' + v + '"]').classList.toggle("on", v === name);
+      });
+      if (name === "users") loadUsers();
+      if (name === "gpus") loadGpus();
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+    function renderMe() {
+      const gpus = ME.gpus || (ME.is_console_admin ? "0–7" : "无");
+      document.getElementById("me-stats").innerHTML = [
+        ["账号", ME.name],
+        ["权限", ME.role || (ME.is_console_admin ? "管理员" : "普通用户")],
+        ["Linux sudo", ME.sudo ? "是" : "否"],
+        ["使用者", ME.holder || "未填写"],
+        ["备注", ME.note || "无"],
+        ["可用显卡", gpus || "未分配"],
+        ["可提交至", ME.until || "永久"],
+        ["计算权", ME.video ? "可提交任务" : "仅查看"],
+        ["家目录", ME.home || ""],
+        ...(ME.impersonated ? [["由管理员切换", ME.actor || ""]] : [])
+      ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v" style="font-size:16px">${esc(v)}</div></div>`).join("");
+    }
+
+    async function boot() {
+      const { j } = await api("/api/me");
+      if (!j.ok && !j.name) {
+        document.getElementById("login").style.display = "flex";
+        return;
+      }
+      ME = j;
+      document.getElementById("login").style.display = "none";
+      document.getElementById("app").style.display = "block";
+      document.getElementById("top-user").textContent = j.name;
+      const role = j.is_console_admin ? "管理员" : (j.role || "普通用户");
+      const pill = document.getElementById("top-role");
+      pill.textContent = role;
+      pill.classList.toggle("admin", !!j.is_console_admin);
+      document.getElementById("nav-users").classList.toggle("hidden", !j.is_console_admin);
+      const actorEl = document.getElementById("top-actor");
+      actorEl.classList.toggle("hidden", !j.impersonated);
+      actorEl.textContent = j.impersonated ? ("由 " + (j.actor || "管理员") + " 切换") : "";
+      await fillSwitch(j);
+      renderMe();
+      if (j.is_console_admin) {
+        show("users");
+      } else {
+        show("me");
+        loadGpus();
+      }
+    }
+    async function fillSwitch(me) {
+      const box = document.getElementById("switch-box");
+      const back = document.getElementById("switch-back");
+      if (!me.can_switch) {
+        box.classList.add("hidden");
+        return;
+      }
+      const { j } = await api("/api/switch-targets");
+      const sel = document.getElementById("switch-user");
+      const names = (j.users || []).filter(n => n !== me.name);
+      sel.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+      box.classList.toggle("hidden", !names.length);
+      back.classList.toggle("hidden", !me.impersonated);
+    }
+    async function doSwitch() {
+      const name = document.getElementById("switch-user").value;
+      if (!name) return;
+      const { j } = await api("/api/switch", { method: "POST", body: JSON.stringify({ username: name }) });
+      if (!j.ok) { toast(j.error || "切换失败"); return; }
+      toast("已切换到 " + name);
+      await boot();
+    }
+    async function switchBack() {
+      if (!ME || !ME.actor) return;
+      const { j } = await api("/api/switch", { method: "POST", body: JSON.stringify({ username: ME.actor }) });
+      if (!j.ok) { toast(j.error || "切换失败"); return; }
+      toast("已回到 " + ME.actor);
+      await boot();
+    }
+
+    async function loadUsers() {
+      const { j } = await api("/api/users");
+      if (!j.ok) { toast(j.error || "无法读取账号"); return; }
+      document.getElementById("user-count").textContent = j.users.length + " 个账号";
+      if (j.gpu_count) buildGpuPick(j.gpu_count);
+      document.getElementById("user-body").innerHTML = j.users.map(u => {
+        const prot = !!u.protected;
+        return `<tr>
+          <td class="mono">${esc(u.name)}</td>
+          <td>${esc(u.holder || "—")}</td>
+          <td>${esc(u.role)}</td>
+          <td>${u.sudo ? "是" : "否"}</td>
+          <td class="mono">${u.password_hidden ? "不显示" : (u.password ? esc(u.password) : "—")}</td>
+          <td class="note">${esc(u.note || "—")}</td>
+          <td class="mono">${esc(u.gpus || "—")}</td>
+          <td class="num">${esc(u.until || "永久")}</td>
+          <td>${u.video ? "可提交" : "仅查看"}</td>
+          <td class="r">
+            <button class="btn" onclick="openDetail('${u.name}')">详情</button>
+            <button class="btn" onclick="enterUser('${u.name}')">进入</button>
+            <button class="btn" onclick='openEdit(${JSON.stringify(u)})'>编辑</button>
+            ${prot ? "" : `<button class="btn btn-danger" onclick="delUser('${u.name}')">删除</button>`}
+          </td>
+        </tr>`;
+      }).join("");
+    }
+
+    function openCreate() {
+      EDIT = null;
+      document.getElementById("modal-title").textContent = "新增账号";
+      document.getElementById("m-name").value = "";
+      document.getElementById("m-name").disabled = false;
+      document.getElementById("m-pass").value = "";
+      document.getElementById("m-curpw").textContent = "保存后可见";
+      document.getElementById("m-holder").value = "";
+      document.getElementById("m-note").value = "";
+      pickGpus([]);
+      setUntilValue("");
+      document.getElementById("cal").classList.add("hidden");
+      document.getElementById("m-admin").value = "0";
+      document.getElementById("m-sudo").value = "0";
+      document.getElementById("m-err").textContent = "";
+      document.getElementById("m-pwbox").classList.add("hidden");
+      document.getElementById("modal-bg").style.display = "flex";
+    }
+    function openEdit(u) {
+      EDIT = u.name;
+      document.getElementById("modal-title").textContent = "编辑 " + u.name;
+      document.getElementById("m-name").value = u.name;
+      document.getElementById("m-name").disabled = true;
+      document.getElementById("m-pass").value = "";
+      document.getElementById("m-curpw").textContent = u.password_hidden
+        ? "不显示"
+        : (u.password || "没有记录（系统原有账号，或在控制台外改过）");
+      document.getElementById("m-holder").value = u.holder || "";
+      document.getElementById("m-note").value = u.note || "";
+      setGpusFromStr(u.gpus || "");
+      setUntilValue(u.until || "");
+      document.getElementById("cal").classList.add("hidden");
+      document.getElementById("m-admin").value = u.admin ? "1" : "0";
+      document.getElementById("m-sudo").value = u.sudo ? "1" : "0";
+      document.getElementById("m-err").textContent = "";
+      document.getElementById("m-pwbox").classList.add("hidden");
+      document.getElementById("modal-bg").style.display = "flex";
+    }
+    function closeModal() { document.getElementById("modal-bg").style.display = "none"; }
+    function closeDetail() { document.getElementById("detail-bg").style.display = "none"; }
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape") return;
+      const cal = document.getElementById("cal");
+      if (!cal.classList.contains("hidden")) { cal.classList.add("hidden"); return; }
+      if (document.getElementById("detail-bg").style.display === "flex") { closeDetail(); return; }
+      closeModal();
+    });
+    async function enterUser(name) {
+      if (!name || (ME && name === ME.name)) return;
+      const { j } = await api("/api/switch", { method: "POST", body: JSON.stringify({ username: name }) });
+      if (!j.ok) { toast(j.error || "切换失败"); return; }
+      toast("已切换到 " + name);
+      await boot();
+    }
+    async function openDetail(name) {
+      const { j } = await api("/api/users/" + encodeURIComponent(name) + "/detail");
+      if (!j.ok) { toast(j.error || "无法读取详情"); return; }
+      const u = j.user || {};
+      document.getElementById("detail-title").textContent = "详情 · " + (u.name || name);
+      document.getElementById("detail-sub").textContent = j.using ? "当前正在使用 GPU" : "当前没有 GPU 任务";
+      const pw = j.password_hidden ? "不显示" : (j.password || "—");
+      const chage = j.chage || {};
+      const pwstat = j.pwstat || {};
+      const kv = [
+        ["账号", u.name || name],
+        ["UID", j.uid ?? "—"],
+        ["使用者", u.holder || "—"],
+        ["角色", u.role || "—"],
+        ["Linux sudo", u.sudo ? "是" : "否"],
+        ["密码", pw],
+        ["密码状态", pwstat["状态"] || "—"],
+        ["上次改密", pwstat["上次改密日期"] || chage["上次改密"] || "—"],
+        ["密码过期", chage["密码过期"] || "—"],
+        ["账号过期", chage["账号过期"] || "—"],
+        ["备注", u.note || "—"],
+        ["GECOS", j.gecos || "—"],
+        ["组", j.groups || "—"],
+        ["家目录", u.home || "—"],
+        ["家目录占用", j.home_size || "—"],
+        ["Shell", u.shell || "—"],
+        ["可见卡环境", j.visible || "—"],
+        ["可用显卡", u.gpus || "—"],
+        ["可提交至", u.until || "永久"],
+        ["计算权", u.video ? "可提交" : "仅查看"],
+        ["定时任务", j.cron || "无"],
+        ["进程数", String(j.process_count ?? 0)],
+        ["当前是否在用 GPU", j.using ? "是" : "否"],
+        ["是否在线", j.online ? "在线" : "离线"],
+        ["占用卡", (j.gpu_ids && j.gpu_ids.length) ? j.gpu_ids.join(", ") : "无"],
+        ["当前占用显存", (j.gpu_mem || 0) + " MiB"],
+        ["最后登录", (j.lastlog && j.lastlog.text) || "—"],
+        ["本次登录时长", (j.current_login && j.current_login.duration) || "—"],
+        ["本月登录时长", j.login_month || "0 秒"],
+        ["历史登录时长", j.login_total || "0 秒"],
+        ["本月 GPU 时长", j.gpu_month || "0 秒"],
+        ["历史 GPU 时长", j.gpu_total || "0 秒"],
+        ["本月 GPU 卡时", j.gpu_card_month || "0 秒"],
+        ["历史 GPU 卡时", j.gpu_card_total || "0 秒"],
+        ["失败登录记录", j.fail_line || "无"]
+      ];
+      document.getElementById("detail-kv").innerHTML = kv.map(([k, v]) =>
+        `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`
+      ).join("");
+      document.getElementById("detail-tasks").innerHTML = (j.tasks && j.tasks.length)
+        ? j.tasks.map(t => `<tr>
+            <td class="mono">${t.gpu}</td>
+            <td class="mono">${t.pid}</td>
+            <td class="mono">${esc(t.name)}</td>
+            <td class="note">${esc(t.cmd)}</td>
+            <td class="r num">${t.mem} MiB</td>
+            <td>${esc(t.etime_text)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="6">没有正在运行的 GPU 任务</td></tr>`;
+      document.getElementById("detail-cards").innerHTML = (j.cards && j.cards.length)
+        ? j.cards.map(c => `<tr>
+            <td class="mono">${c.id}</td>
+            <td>${esc(c.name)}</td>
+            <td class="r num">${c.util}%</td>
+            <td class="r num">${c.mem_used} / ${c.mem_total} MiB</td>
+            <td class="r num">${c.temp}°C</td>
+            <td class="r num">${c.power} W</td>
+          </tr>`).join("")
+        : `<tr><td colspan="6">未占用显卡</td></tr>`;
+      document.getElementById("detail-logins").innerHTML = (j.logins && j.logins.length)
+        ? j.logins.map(x => `<tr>
+            <td class="num">${esc(x.start)}</td>
+            <td>${esc(x.end)}</td>
+            <td>${esc(x.duration)}</td>
+            <td class="mono">${esc(x.from)}</td>
+            <td class="mono">${esc(x.tty)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="5">没有登录记录</td></tr>`;
+      document.getElementById("detail-sessions").innerHTML = (j.sessions && j.sessions.length)
+        ? j.sessions.map(x => `<tr>
+            <td class="mono">${esc(x.id)}</td>
+            <td>${esc(x.service)}</td>
+            <td class="mono">${esc(x.remote)}</td>
+            <td class="mono">${esc(x.tty)}</td>
+            <td>${esc(x.state)}</td>
+            <td class="num">${esc(x.since)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="6">当前没有登录会话</td></tr>`;
+      document.getElementById("detail-fails").innerHTML = (j.fails && j.fails.length)
+        ? j.fails.map(x => `<tr>
+            <td class="num">${esc(x.when)}</td>
+            <td class="mono">${esc(x.from)}</td>
+            <td class="mono">${esc(x.tty)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="3">没有失败登录</td></tr>`;
+      document.getElementById("detail-procs").innerHTML = (j.processes && j.processes.length)
+        ? j.processes.map(x => `<tr>
+            <td class="mono">${esc(x.pid)}</td>
+            <td class="mono">${esc(x.tty)}</td>
+            <td class="num">${esc(x.etime)}</td>
+            <td class="r num">${esc(x.cpu)}%</td>
+            <td class="r num">${esc(x.rss)} KB</td>
+            <td class="note">${esc(x.cmd)}</td>
+          </tr>`).join("")
+        : `<tr><td colspan="6">没有进程</td></tr>`;
+      document.getElementById("detail-bg").style.display = "flex";
+    }
+
+    function shiftUntil(days) {
+      const base = parseUntil(currentUntil()) || new Date();
+      base.setDate(base.getDate() + days);
+      setUntilValue(fmtUntil(base));
+      const d = parseUntil(currentUntil());
+      if (d) { calY = d.getFullYear(); calM = d.getMonth(); renderCal(); }
+    }
+
+    async function saveUser() {
+      const body = {
+        name: document.getElementById("m-name").value.trim(),
+        password: document.getElementById("m-pass").value,
+        holder: document.getElementById("m-holder").value.trim(),
+        note: document.getElementById("m-note").value.trim(),
+        gpus: selectedGpus().join(","),
+        until: currentUntil(),
+        admin: document.getElementById("m-admin").value === "1",
+        sudo: document.getElementById("m-sudo").value === "1"
+      };
+      document.getElementById("m-err").textContent = "";
+      let j;
+      if (!EDIT) {
+        j = (await api("/api/users", { method: "POST", body: JSON.stringify(body) })).j;
+      } else {
+        if (!body.password) delete body.password;
+        j = (await api("/api/users/" + EDIT, { method: "PATCH", body: JSON.stringify(body) })).j;
+      }
+      if (!j.ok) { document.getElementById("m-err").textContent = j.error || "失败"; return; }
+      if (j.password_generated && j.password) {
+        document.getElementById("m-pwshow").textContent = j.password;
+        document.getElementById("m-pwbox").classList.remove("hidden");
+        toast("已创建，请抄下随机密码");
+        loadUsers();
+        return;
+      }
+      closeModal();
+      toast("已保存");
+      loadUsers();
+    }
+
+    async function delUser(name) {
+      if (!confirm("删除账号 " + name + "？家目录会一并删除。")) return;
+      const { j } = await api("/api/users/" + name, { method: "DELETE" });
+      toast(j.ok ? "已删除" : (j.error || "失败"));
+      loadUsers();
+    }
+
+    async function loadGpus() {
+      const { j } = await api("/api/gpus");
+      if (!j.ok) { toast(j.error || "无法读取显卡"); return; }
+      const allow = new Set(j.allowed || []);
+      const admin = j.is_console_admin;
+      const cardCount = (j.gpus || []).length;
+      document.getElementById("gpu-sub").textContent = admin
+        ? ("管理员可使用全部 " + cardCount + " 张卡。数字来自本机显卡工具。")
+        : ("你当前可用：" + (allow.size ? [...allow].join(", ") : "无") + "。其他卡仅展示状态。");
+      document.getElementById("gpu-grid").innerHTML = (j.gpus || []).map(g => {
+        const mine = admin || allow.has(g.id);
+        const pct = Math.min(100, g.util || 0);
+        return `<div class="gpu ${mine ? "" : "off"}">
+          <div class="id">GPU ${g.id} · ${g.name} ${mine ? "" : "· 不可用"}</div>
+          <div class="util num">${g.util}<span style="font-size:13px;color:var(--sec)">%</span></div>
+          <div class="bar"><i style="width:${pct}%"></i></div>
+          <div class="meta num">
+            <div>${g.temp}°C · ${g.power} / ${g.power_cap} W · ${g.perf}</div>
+            <div>${g.mem_used} / ${g.mem_total} MiB</div>
+            <div>${g.bus} · ${g.state}</div>
+          </div>
+        </div>`;
+      }).join("");
+    }
+
+    boot().catch(() => {});
+  </script>
+</body>
+</html>

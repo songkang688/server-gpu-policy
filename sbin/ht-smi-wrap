@@ -1,0 +1,204 @@
+#!/usr/bin/python3
+"""Limit ht-smi to the user's assigned GPUs, and hide other users' processes."""
+import os
+import pwd
+import re
+import subprocess
+import sys
+
+ADMIN_FILE = "/etc/htgpu-policy/admins"
+POLICY_DIR = "/etc/htgpu-policy/users"
+PLATFORM_FILE = "/etc/htgpu-platform.conf"
+PROC_ROW = re.compile(r"^\|\s*(\d+)\s+(\d+)\s+")
+NVIDIA_ROW = re.compile(r"^\|\s*(\d+)\s+\S+\s+\S+\s+(\d+)\s+")
+
+
+def load_platform():
+    conf = {"SMI_REAL": "/opt/htdriver/bin/ht-smi.real", "SEED_ADMINS": ""}
+    if os.path.isfile(PLATFORM_FILE):
+        with open(PLATFORM_FILE) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                conf[key.strip()] = value.strip().strip("'").strip('"')
+    return conf
+
+
+PLATFORM = load_platform()
+REAL = PLATFORM.get("SMI_REAL") or "/opt/htdriver/bin/ht-smi.real"
+SEED_ADMINS = {part.strip() for part in (PLATFORM.get("SEED_ADMINS") or "").split(",") if part.strip()}
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+EMPTY_ROW = "|  no process found                                                               |"
+
+
+def admins():
+    names = set(SEED_ADMINS) | {"root"}
+    if os.path.isfile(ADMIN_FILE):
+        with open(ADMIN_FILE) as f:
+            for line in f:
+                n = line.strip()
+                if n and not n.startswith("#"):
+                    names.add(n)
+    return names
+
+
+def current_name():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return ""
+
+
+def allowed_gpus():
+    user = current_name()
+    if not user or user in admins():
+        return None
+    path = os.path.join(POLICY_DIR, user)
+    if not os.path.isfile(path):
+        return None
+    gpus = ""
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("gpus="):
+                gpus = line.split("=", 1)[1].strip().strip("'").strip('"')
+    if not gpus:
+        return None
+    return [x.strip() for x in gpus.split(",") if x.strip().isdigit()]
+
+
+def expand_spec(spec):
+    out = []
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if a.isdigit() and b.isdigit():
+                lo, hi = int(a), int(b)
+                out.extend(str(i) for i in range(lo, hi + 1))
+                continue
+        out.append(part)
+    return out
+
+
+def rewrite(argv, allow):
+    if not allow:
+        return argv
+    if argv and argv[0] in ("-h", "--help", "-v", "--version", "-V"):
+        return argv
+    out = []
+    i = 0
+    seen = False
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-i", "--index") and i + 1 < len(argv):
+            keep = [x for x in expand_spec(argv[i + 1]) if x in allow]
+            out.extend(["-i", ",".join(keep or allow)])
+            i += 2
+            seen = True
+            continue
+        if arg.startswith("-i") and arg != "-i":
+            keep = [x for x in expand_spec(arg[2:]) if x in allow]
+            out.extend(["-i", ",".join(keep or allow)])
+            i += 1
+            seen = True
+            continue
+        out.append(arg)
+        i += 1
+    if not seen:
+        out = ["-i", ",".join(allow)] + out
+    return out
+
+
+def visible_text(line):
+    body = line.split("\r")[-1]
+    return ANSI.sub("", body)
+
+
+def pid_owned(pid, uid, cache):
+    if pid in cache:
+        return cache[pid]
+    try:
+        ok = os.stat("/proc/%s" % pid).st_uid == uid
+    except OSError:
+        ok = False
+    cache[pid] = ok
+    return ok
+
+
+def filter_processes(stream, uid):
+    """Drop process-table rows that belong to another account."""
+    in_table = False
+    in_rows = False
+    emitted = False
+    cache = {}
+    for line in stream:
+        text = line.rstrip("\n")
+        shown = visible_text(text)
+        if shown.lstrip().startswith("|") and "Process:" in shown:
+            in_table = True
+            in_rows = False
+            sys.stdout.write(line if line.endswith("\n") else line + "\n")
+            continue
+        if in_table and shown.startswith("|==="):
+            in_rows = True
+            emitted = False
+            sys.stdout.write(line if line.endswith("\n") else line + "\n")
+            continue
+        if in_rows and shown.startswith("+"):
+            if not emitted:
+                sys.stdout.write(EMPTY_ROW + "\n")
+            in_rows = False
+            in_table = False
+            sys.stdout.write(line if line.endswith("\n") else line + "\n")
+            continue
+        if in_rows:
+            match = PROC_ROW.match(shown) or NVIDIA_ROW.match(shown)
+            if match:
+                if pid_owned(match.group(2), uid, cache):
+                    sys.stdout.write(line if line.endswith("\n") else line + "\n")
+                    emitted = True
+                continue
+            if "no process found" in shown:
+                sys.stdout.write(line if line.endswith("\n") else line + "\n")
+                emitted = True
+                continue
+        sys.stdout.write(line if line.endswith("\n") else line + "\n")
+    if in_rows and not emitted:
+        sys.stdout.write(EMPTY_ROW + "\n")
+    sys.stdout.flush()
+
+
+def run_filtered(argv):
+    proc = subprocess.Popen(
+        [REAL] + argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        filter_processes(proc.stdout, os.getuid())
+    except BrokenPipeError:
+        sys.stdout.close()
+        proc.kill()
+        return 0
+    return proc.wait()
+
+
+def main():
+    if not os.path.isfile(REAL) or not os.access(REAL, os.X_OK):
+        sys.stderr.write("ht-smi.real missing\n")
+        sys.exit(127)
+    argv = rewrite(sys.argv[1:], allowed_gpus())
+    if current_name() in admins():
+        os.execv(REAL, [REAL] + argv)
+    sys.exit(run_filtered(argv))
+
+
+if __name__ == "__main__":
+    main()

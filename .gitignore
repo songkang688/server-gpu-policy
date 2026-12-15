@@ -1,0 +1,5 @@
+.secret
+__pycache__/
+*.pyc
+.venv/
+console/.secret

@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+"""Send nvidia-smi to the local filtered ht-smi wrapper."""
+import os
+import sys
+
+HTSMI = "/usr/bin/ht-smi"
+if not os.path.isfile(HTSMI):
+    HTSMI = "/opt/htdriver/bin/ht-smi"
+os.execv(HTSMI, [HTSMI] + sys.argv[1:])
